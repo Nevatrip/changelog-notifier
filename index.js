@@ -3,6 +3,7 @@ const github = require('@actions/github');
 const Yogile = require('./src/yogile');
 const metricsModule = require('./src/metrics');
 const { generateChangelog, addProjectHeader } = require('./src/changelog');
+const { sendTaskNotifications } = require('./src/task-notifications');
 const { sendMessage } = require('./src/telegram');
 const { escapeMarkdown } = require('./src/parsing');
 
@@ -60,6 +61,12 @@ async function main() {
     // Send to Telegram if configured
     const token = core.getInput('token');
     const chatId = core.getInput('chat_id');
+
+    const taskNotificationSummary = await sendTaskNotifications(commits, yogileInstance, core);
+    core.info(
+      `YouGile task notifications: sent ${taskNotificationSummary.sent}, ` +
+      `failed ${taskNotificationSummary.failed}, skipped ${taskNotificationSummary.skipped}`
+    );
 
     if (!(token && chatId)) {
       console.log('Generated changelog:');

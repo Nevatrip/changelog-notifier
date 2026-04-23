@@ -20,5 +20,7 @@
     "chore": "🧹"
   },
   "taskLink": "ссылка на задачу",
-  "problemTitle": "Какую проблему решаем"
+  "problemTitle": "Какую проблему решаем",
+  "taskDeploymentSuccessMessage": "Залито на боевой",
+  "taskDeploymentSuccessLabel": "Релиз"
 }
