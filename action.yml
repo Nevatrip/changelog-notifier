@@ -1,5 +1,5 @@
 name: "Changelog Notifier"
-description: "Notifies you in Telegram when there is a new release"
+description: "Notifies you in Telegram and writes deployment status to YouGile task chats"
 inputs:
   prefixes:
     description: "Prefixes to search for"

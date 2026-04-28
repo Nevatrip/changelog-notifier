@@ -9,6 +9,7 @@ const github = __nccwpck_require__(3228);
 const Yogile = __nccwpck_require__(182);
 const metricsModule = __nccwpck_require__(2812);
 const { generateChangelog, addProjectHeader } = __nccwpck_require__(8539);
+const { sendTaskNotifications } = __nccwpck_require__(6933);
 const { sendMessage } = __nccwpck_require__(4502);
 const { escapeMarkdown } = __nccwpck_require__(9553);
 
@@ -66,6 +67,12 @@ async function main() {
     // Send to Telegram if configured
     const token = core.getInput('token');
     const chatId = core.getInput('chat_id');
+
+    const taskNotificationSummary = await sendTaskNotifications(commits, yogileInstance, core);
+    core.info(
+      `YouGile task notifications: sent ${taskNotificationSummary.sent}, ` +
+      `failed ${taskNotificationSummary.failed}, skipped ${taskNotificationSummary.skipped}`
+    );
 
     if (!(token && chatId)) {
       console.log('Generated changelog:');
@@ -29518,7 +29525,8 @@ async function ensureTableExists(config) {
         '  type Nullable(String),',
         '  incident_type Nullable(String),',
         '  count Nullable(Int32),',
-        '  seconds Nullable(Float64)',
+        '  seconds Nullable(Float64),',
+        '  commit_sha Nullable(String)',
         ') ENGINE = MergeTree()',
         'ORDER BY (timestamp, measurement, project)'
     ].join(' ');
@@ -29746,12 +29754,16 @@ async function recordAndPushMetrics(config) {
   const prefixesFound = commits.map(c => extractPrefix(c.message)).filter(Boolean);
   const dominantType = PREFIX_PRIORITY.find(p => prefixesFound.includes(p)) || prefixesFound[0] || null;
 
+  const headCommit = commits[commits.length - 1];
+  const commitSha = headCommit?.sha || headCommit?.id || null;
+
   const tags = {
     project: projectName,
     repository,
     environment,
     has_task: hasTask ? 'yes' : 'no',
-    type: dominantType
+    type: dominantType,
+    commit_sha: commitSha
   };
 
   const metrics = [];
@@ -30224,6 +30236,90 @@ module.exports = {
 
 /***/ }),
 
+/***/ 6933:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+/**
+ * YouGile task chat notifications.
+ */
+
+const locale = __nccwpck_require__(1816);
+const { extractTaskId, getFirstLine } = __nccwpck_require__(9553);
+
+function getUniqueTaskIds(commits) {
+  if (!Array.isArray(commits)) {
+    return [];
+  }
+
+  const seen = new Set();
+  const taskIds = [];
+
+  for (const commit of commits) {
+    const taskId = extractTaskId(getFirstLine(commit?.message));
+    if (taskId && !seen.has(taskId)) {
+      seen.add(taskId);
+      taskIds.push(taskId);
+    }
+  }
+
+  return taskIds;
+}
+
+function getTaskChatId(task) {
+  return task?.chatId || task?.chat?.id || task?.id || null;
+}
+
+async function sendTaskNotifications(commits, yogileInstance, core = null) {
+  const summary = {
+    sent: 0,
+    failed: 0,
+    skipped: 0
+  };
+
+  if (!yogileInstance) {
+    return summary;
+  }
+
+  const taskIds = getUniqueTaskIds(commits);
+  if (taskIds.length === 0) {
+    return summary;
+  }
+
+  for (const taskId of taskIds) {
+    try {
+      const task = await yogileInstance.getTask(taskId);
+      const chatId = getTaskChatId(task);
+
+      if (!chatId) {
+        summary.skipped += 1;
+        core?.warning(`Task ${taskId} has no YouGile chat ID, skipping deployment notification`);
+        continue;
+      }
+
+      await yogileInstance.sendMessage({
+        chatId,
+        text: locale.taskDeploymentSuccessMessage,
+        label: locale.taskDeploymentSuccessLabel
+      });
+      summary.sent += 1;
+    } catch (error) {
+      summary.failed += 1;
+      core?.warning(`Failed to send YouGile deployment notification for ${taskId}: ${error.message}`);
+    }
+  }
+
+  return summary;
+}
+
+module.exports = {
+  getUniqueTaskIds,
+  getTaskChatId,
+  sendTaskNotifications
+};
+
+
+/***/ }),
+
 /***/ 4502:
 /***/ ((module) => {
 
@@ -30283,19 +30379,38 @@ module.exports = {
 /***/ 182:
 /***/ ((module) => {
 
+const DEFAULT_MESSAGE_LABEL = 'Релиз';
+
+function escapeHtml(text) {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function toHtmlParagraph(text) {
+    return `<p>${escapeHtml(text).replace(/\r?\n/g, '<br>')}</p>`;
+}
+
 class yogile {
     constructor(apiKey) {
         this.baseUrl = 'https://ru.yougile.com/api-v2';
         this.apiKey = apiKey;
     }
 
+    getHeaders() {
+        return {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${this.apiKey}`,
+        };
+    }
+
     async getTask(taskID) {
         const response = await fetch(`${this.baseUrl}/tasks/${taskID}`, {
             method: 'GET',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${this.apiKey}`,
-            },
+            headers: this.getHeaders(),
         });
 
         if (!response.ok) {
@@ -30308,10 +30423,7 @@ class yogile {
     async getTaskChat(taskID, offset, limit) {
         const response = await fetch(`${this.baseUrl}/chats/${taskID}/messages?offset=${offset}&limit=${limit}`, {
             method: 'GET',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${this.apiKey}`,
-            },
+            headers: this.getHeaders(),
         });
 
         if (!response.ok) {
@@ -30320,9 +30432,41 @@ class yogile {
 
         return (await response.json()).content;
     }
+
+    async sendMessage({ chatId, text, textHtml, label = DEFAULT_MESSAGE_LABEL }) {
+        if (!this.apiKey) {
+            throw new Error('YouGile API key is required');
+        }
+        if (!chatId) {
+            throw new Error('Chat ID is required');
+        }
+        if (!text) {
+            throw new Error('Message text is required');
+        }
+        if (!label) {
+            throw new Error('Message label is required');
+        }
+
+        const response = await fetch(`${this.baseUrl}/chats/${chatId}/messages`, {
+            method: 'POST',
+            headers: this.getHeaders(),
+            body: JSON.stringify({
+                text,
+                textHtml: textHtml || toHtmlParagraph(text),
+                label,
+            }),
+        });
+
+        if (!response.ok) {
+            throw new Error(`Error sending YouGile message: ${response.statusText}`);
+        }
+
+        return response.json();
+    }
 }
 
 module.exports = yogile;
+
 
 /***/ }),
 
@@ -32179,7 +32323,7 @@ module.exports = parseParams
 /***/ ((module) => {
 
 "use strict";
-module.exports = /*#__PURE__*/JSON.parse('{"prefixes":{"feat":"Фичи","fix":"Исправления багов","docs":"Документация","style":"Форматирование","refactor":"Рефакторинг","perf":"Производительность","test":"Тесты","chore":"Служебные изменения"},"emojis":{"feat":"✨","fix":"🛠️","docs":"📖","style":"💎","refactor":"♻️","perf":"⚡️","test":"✅","chore":"🧹"},"taskLink":"ссылка на задачу","problemTitle":"Какую проблему решаем"}');
+module.exports = /*#__PURE__*/JSON.parse('{"prefixes":{"feat":"Фичи","fix":"Исправления багов","docs":"Документация","style":"Форматирование","refactor":"Рефакторинг","perf":"Производительность","test":"Тесты","chore":"Служебные изменения"},"emojis":{"feat":"✨","fix":"🛠️","docs":"📖","style":"💎","refactor":"♻️","perf":"⚡️","test":"✅","chore":"🧹"},"taskLink":"ссылка на задачу","problemTitle":"Какую проблему решаем","taskDeploymentSuccessMessage":"Залито на боевой","taskDeploymentSuccessLabel":"Релиз"}');
 
 /***/ })
 

@@ -112,4 +112,105 @@ describe('Yogile', () => {
       );
     });
   });
+
+  describe('sendMessage', () => {
+    test('sends message successfully', async () => {
+      const mockResponse = {
+        id: 1653028146646
+      };
+
+      global.fetch.mockResolvedValue({
+        ok: true,
+        json: jest.fn().mockResolvedValue(mockResponse)
+      });
+
+      const result = await yogile.sendMessage({
+        chatId: 'chat-123',
+        text: 'Залито на боевой',
+        textHtml: '<p>Залито на боевой</p>',
+        label: 'Релиз'
+      });
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://ru.yougile.com/api-v2/chats/chat-123/messages',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`
+          },
+          body: JSON.stringify({
+            text: 'Залито на боевой',
+            textHtml: '<p>Залито на боевой</p>',
+            label: 'Релиз'
+          })
+        }
+      );
+      expect(result).toEqual(mockResponse);
+    });
+
+    test('uses default HTML paragraph and label', async () => {
+      global.fetch.mockResolvedValue({
+        ok: true,
+        json: jest.fn().mockResolvedValue({ id: 1 })
+      });
+
+      await yogile.sendMessage({
+        chatId: 'chat-123',
+        text: 'Hello <World>\nSecond line'
+      });
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://ru.yougile.com/api-v2/chats/chat-123/messages',
+        expect.objectContaining({
+          body: JSON.stringify({
+            text: 'Hello <World>\nSecond line',
+            textHtml: '<p>Hello &lt;World&gt;<br>Second line</p>',
+            label: 'Релиз'
+          })
+        })
+      );
+    });
+
+    test('throws error when API key is missing', async () => {
+      const yogileWithoutApiKey = new Yogile();
+
+      await expect(yogileWithoutApiKey.sendMessage({
+        chatId: 'chat-123',
+        text: 'Hello'
+      })).rejects.toThrow('YouGile API key is required');
+    });
+
+    test('throws error when chatId is missing', async () => {
+      await expect(yogile.sendMessage({
+        text: 'Hello'
+      })).rejects.toThrow('Chat ID is required');
+    });
+
+    test('throws error when text is missing', async () => {
+      await expect(yogile.sendMessage({
+        chatId: 'chat-123'
+      })).rejects.toThrow('Message text is required');
+    });
+
+    test('throws error when label is empty', async () => {
+      await expect(yogile.sendMessage({
+        chatId: 'chat-123',
+        text: 'Hello',
+        label: ''
+      })).rejects.toThrow('Message label is required');
+    });
+
+    test('throws error on API failure', async () => {
+      global.fetch.mockResolvedValue({
+        ok: false,
+        statusText: 'Bad Request'
+      });
+
+      await expect(yogile.sendMessage({
+        chatId: 'chat-123',
+        text: 'Hello'
+      })).rejects.toThrow('Error sending YouGile message: Bad Request');
+    });
+  });
 });
