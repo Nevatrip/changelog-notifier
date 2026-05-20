@@ -230,10 +230,20 @@ export INPUT_CHAT_ID="<chat_id>"
 INPUT_COMMITS="$(cat commits.json)" node index.js
 ```
 
-# Публикация
+# Публикация новой версии
+
+1. Обновить `version` в `package.json`.
+2. Пересобрать `dist/index.js`:
+
+```bash
+npm run build
 ```
-git tag -a -m "My first action release" v1.1
-git push --follow-tags
+
+3. Закоммитить и запушить изменения.
+4. Опубликовать теги:
+
+```bash
+npm run release
 ```
 
 
