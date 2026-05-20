@@ -54,6 +54,19 @@ JSON-строка из payload github.event с массивом коммитов
 
 **Опционально** GitHub токен для доступа к API (для расчета lead time). Если не указано, используется `GITHUB_TOKEN` из окружения.
 
+## Прокси
+
+Для запуска всего action через общий HTTP(S)-прокси используйте переменные окружения Node.js:
+
+```yaml
+env:
+  NODE_USE_ENV_PROXY: "1"
+  HTTPS_PROXY: ${{ secrets.HTTPS_PROXY }}
+  HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
+```
+
+`NODE_USE_ENV_PROXY` должен быть задан до старта action. Такой прокси применяется ко всем сетевым запросам action, включая Telegram, YouGile, GitHub API и ClickHouse.
+
 ## Пример использования
 
 ### Базовое использование (только Telegram)
