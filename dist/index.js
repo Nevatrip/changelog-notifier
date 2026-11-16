@@ -43,6 +43,7 @@ async function main() {
           clickhousePassword: core.getInput('db_password'),
           clickhouseDatabase: core.getInput('db_database') || 'default',
           clickhouseTable: core.getInput('db_table') || 'dora_metrics',
+          clickhouseCommitsTable: core.getInput('db_commits_table') || 'commit_history',
           environment: core.getInput('environment') || 'production',
           githubToken: core.getInput('github_token') || process.env.GITHUB_TOKEN,
           yogileInstance: yogileInstance
@@ -29589,6 +29590,88 @@ async function pushMetricsToClickHouse(metrics, config) {
 }
 
 /**
+ * Ensure commit history table exists, creating it if necessary
+ * @param {Object} config - same shape as ensureTableExists, plus clickhouseCommitsTable
+ */
+async function ensureCommitsTableExists(config) {
+    const {
+        clickhouseUrl,
+        clickhouseUser = 'default',
+        clickhousePassword,
+        clickhouseDatabase = 'default',
+        clickhouseCommitsTable = 'commit_history'
+    } = config;
+
+    const ddl = [
+        `CREATE TABLE IF NOT EXISTS ${clickhouseDatabase}.${clickhouseCommitsTable}`,
+        '(',
+        '  timestamp DateTime64(3),',
+        '  type Nullable(String),',
+        '  author String,',
+        '  message String,',
+        '  repository String,',
+        '  commit_sha String,',
+        '  project String,',
+        '  task_id Nullable(String)',
+        ') ENGINE = ReplacingMergeTree()',
+        'ORDER BY (repository, commit_sha)'
+    ].join(' ');
+
+    const headers = { 'X-ClickHouse-User': clickhouseUser };
+    if (clickhousePassword) headers['X-ClickHouse-Key'] = clickhousePassword;
+
+    const response = await fetch(`${clickhouseUrl}/?query=${encodeURIComponent(ddl)}`, {
+        method: 'POST',
+        headers
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to create ClickHouse commits table: HTTP ${response.status}: ${errorText}`);
+    }
+}
+
+/**
+ * Insert commit history rows into ClickHouse (JSONEachRow)
+ * @param {Object[]} rows
+ * @param {Object} config
+ */
+async function pushCommitsToClickHouse(rows, config) {
+    const {
+        clickhouseUrl,
+        clickhouseUser = 'default',
+        clickhousePassword,
+        clickhouseDatabase = 'default',
+        clickhouseCommitsTable = 'commit_history'
+    } = config;
+
+    if (!rows || rows.length === 0) return;
+
+    await ensureCommitsTableExists(config);
+
+    const query = `INSERT INTO ${clickhouseDatabase}.${clickhouseCommitsTable} FORMAT JSONEachRow`;
+    const url = `${clickhouseUrl}/?query=${encodeURIComponent(query)}&date_time_input_format=best_effort`;
+    const headers = {
+        'Content-Type': 'application/json',
+        'X-ClickHouse-User': clickhouseUser
+    };
+    if (clickhousePassword) headers['X-ClickHouse-Key'] = clickhousePassword;
+
+    const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: rows.map(row => JSON.stringify(row)).join('\n')
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`HTTP ${response.status}: ${errorText}`);
+    }
+
+    core.info(`Pushed ${rows.length} commits to ${clickhouseDatabase}.${clickhouseCommitsTable}`);
+}
+
+/**
  * Push metrics to ClickHouse with retry logic
  * @param {Object[]} metrics
  * @param {Object} config
@@ -29614,6 +29697,8 @@ async function pushWithRetry(metrics, config, maxRetries) {
 module.exports = {
     ensureTableExists,
     pushMetricsToClickHouse,
+    ensureCommitsTableExists,
+    pushCommitsToClickHouse,
     pushWithRetry,
     RETRY_ATTEMPTS,
     RETRY_DELAY_MS
@@ -29709,8 +29794,8 @@ module.exports = {
 const core = __nccwpck_require__(7484);
 const github = __nccwpck_require__(3228);
 const { isRevertCommit, isHotfixDeployment, extractIncidentType } = __nccwpck_require__(5598);
-const { hasTaskId, TASK_ID_PATTERN, extractPrefix } = __nccwpck_require__(9553);
-const { pushWithRetry, RETRY_ATTEMPTS } = __nccwpck_require__(5669);
+const { hasTaskId, TASK_ID_PATTERN, extractPrefix, extractTaskId, getFirstLine } = __nccwpck_require__(9553);
+const { pushWithRetry, pushCommitsToClickHouse, RETRY_ATTEMPTS } = __nccwpck_require__(5669);
 
 const MAX_LEAD_TIME_DAYS = 30;
 const MAX_CYCLE_TIME_DAYS = 180;
@@ -29819,6 +29904,39 @@ async function recordAndPushMetrics(config) {
   if (metrics.length > 0) {
     await pushWithRetry(metrics, config, RETRY_ATTEMPTS);
   }
+
+  // 7. Push commit history (non-fatal)
+  try {
+    await pushCommitsToClickHouse(buildCommitRows(commits, projectName, repository), config);
+  } catch (error) {
+    core.warning(`Failed to push commit history: ${error.message}`);
+  }
+}
+
+/**
+ * Build commit history rows for ClickHouse
+ * @param {Array} commits
+ * @param {string} projectName
+ * @param {string} repository
+ * @returns {Object[]}
+ */
+function buildCommitRows(commits, projectName, repository) {
+  return commits
+    .map(commit => {
+      const message = commit.message || '';
+      const author = commit.author || {};
+      return {
+        timestamp: commit.timestamp || new Date().toISOString(),
+        type: extractPrefix(message),
+        author: author.username || author.name || '',
+        message: getFirstLine(message),
+        repository,
+        commit_sha: commit.sha || commit.id || '',
+        project: projectName,
+        task_id: extractTaskId(getFirstLine(message))
+      };
+    })
+    .filter(row => row.commit_sha);
 }
 
 /**
@@ -30090,6 +30208,7 @@ module.exports = {
   calculateMTTR,
   detectFailures,
   createMetricRow,
+  buildCommitRows,
   MAX_LEAD_TIME_DAYS,
   MAX_CYCLE_TIME_DAYS
 };

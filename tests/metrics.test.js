@@ -392,3 +392,18 @@ describe('hasTaskId (via commits check)', () => {
     });
   });
 });
+
+describe('buildCommitRows', () => {
+    const { buildCommitRows } = require('../src/metrics');
+
+    test('maps commit fields', () => {
+        const rows = buildCommitRows([
+            { id: 'abc', message: 'feat(TECH-1): add x\n\nbody', timestamp: '2026-01-01T10:00:00Z', author: { name: 'Ann', username: 'ann' } },
+            { message: 'no sha' }
+        ], 'Proj', 'repo');
+        expect(rows).toEqual([{
+            timestamp: '2026-01-01T10:00:00Z', type: 'feat', author: 'ann', message: 'feat(TECH-1): add x',
+            repository: 'repo', commit_sha: 'abc', project: 'Proj', task_id: 'TECH-1'
+        }]);
+    });
+});

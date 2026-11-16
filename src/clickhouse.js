@@ -109,6 +109,88 @@ async function pushMetricsToClickHouse(metrics, config) {
 }
 
 /**
+ * Ensure commit history table exists, creating it if necessary
+ * @param {Object} config - same shape as ensureTableExists, plus clickhouseCommitsTable
+ */
+async function ensureCommitsTableExists(config) {
+    const {
+        clickhouseUrl,
+        clickhouseUser = 'default',
+        clickhousePassword,
+        clickhouseDatabase = 'default',
+        clickhouseCommitsTable = 'commit_history'
+    } = config;
+
+    const ddl = [
+        `CREATE TABLE IF NOT EXISTS ${clickhouseDatabase}.${clickhouseCommitsTable}`,
+        '(',
+        '  timestamp DateTime64(3),',
+        '  type Nullable(String),',
+        '  author String,',
+        '  message String,',
+        '  repository String,',
+        '  commit_sha String,',
+        '  project String,',
+        '  task_id Nullable(String)',
+        ') ENGINE = ReplacingMergeTree()',
+        'ORDER BY (repository, commit_sha)'
+    ].join(' ');
+
+    const headers = { 'X-ClickHouse-User': clickhouseUser };
+    if (clickhousePassword) headers['X-ClickHouse-Key'] = clickhousePassword;
+
+    const response = await fetch(`${clickhouseUrl}/?query=${encodeURIComponent(ddl)}`, {
+        method: 'POST',
+        headers
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to create ClickHouse commits table: HTTP ${response.status}: ${errorText}`);
+    }
+}
+
+/**
+ * Insert commit history rows into ClickHouse (JSONEachRow)
+ * @param {Object[]} rows
+ * @param {Object} config
+ */
+async function pushCommitsToClickHouse(rows, config) {
+    const {
+        clickhouseUrl,
+        clickhouseUser = 'default',
+        clickhousePassword,
+        clickhouseDatabase = 'default',
+        clickhouseCommitsTable = 'commit_history'
+    } = config;
+
+    if (!rows || rows.length === 0) return;
+
+    await ensureCommitsTableExists(config);
+
+    const query = `INSERT INTO ${clickhouseDatabase}.${clickhouseCommitsTable} FORMAT JSONEachRow`;
+    const url = `${clickhouseUrl}/?query=${encodeURIComponent(query)}&date_time_input_format=best_effort`;
+    const headers = {
+        'Content-Type': 'application/json',
+        'X-ClickHouse-User': clickhouseUser
+    };
+    if (clickhousePassword) headers['X-ClickHouse-Key'] = clickhousePassword;
+
+    const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: rows.map(row => JSON.stringify(row)).join('\n')
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`HTTP ${response.status}: ${errorText}`);
+    }
+
+    core.info(`Pushed ${rows.length} commits to ${clickhouseDatabase}.${clickhouseCommitsTable}`);
+}
+
+/**
  * Push metrics to ClickHouse with retry logic
  * @param {Object[]} metrics
  * @param {Object} config
@@ -134,6 +216,8 @@ async function pushWithRetry(metrics, config, maxRetries) {
 module.exports = {
     ensureTableExists,
     pushMetricsToClickHouse,
+    ensureCommitsTableExists,
+    pushCommitsToClickHouse,
     pushWithRetry,
     RETRY_ATTEMPTS,
     RETRY_DELAY_MS

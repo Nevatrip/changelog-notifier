@@ -236,3 +236,23 @@ describe('clickhouse constants', () => {
         expect(RETRY_DELAY_MS).toBe(1000);
     });
 });
+
+describe('pushCommitsToClickHouse', () => {
+    const { pushCommitsToClickHouse } = require('../src/clickhouse');
+
+    beforeEach(() => {
+        global.fetch = jest.fn().mockResolvedValue({ ok: true });
+    });
+
+    test('creates table then inserts JSONEachRow', async () => {
+        await pushCommitsToClickHouse([{ commit_sha: 'a' }, { commit_sha: 'b' }], { clickhouseUrl: 'http://ch:8123' });
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        expect(global.fetch.mock.calls[0][0]).toContain('commit_history');
+        expect(global.fetch.mock.calls[1][1].body).toBe('{"commit_sha":"a"}\n{"commit_sha":"b"}');
+    });
+
+    test('does nothing for empty rows', async () => {
+        await pushCommitsToClickHouse([], { clickhouseUrl: 'http://ch:8123' });
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+});

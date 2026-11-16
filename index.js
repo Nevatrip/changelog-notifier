@@ -37,6 +37,7 @@ async function main() {
           clickhousePassword: core.getInput('db_password'),
           clickhouseDatabase: core.getInput('db_database') || 'default',
           clickhouseTable: core.getInput('db_table') || 'dora_metrics',
+          clickhouseCommitsTable: core.getInput('db_commits_table') || 'commit_history',
           environment: core.getInput('environment') || 'production',
           githubToken: core.getInput('github_token') || process.env.GITHUB_TOKEN,
           yogileInstance: yogileInstance

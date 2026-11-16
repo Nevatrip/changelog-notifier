@@ -6,8 +6,8 @@
 const core = require('@actions/core');
 const github = require('@actions/github');
 const { isRevertCommit, isHotfixDeployment, extractIncidentType } = require('./detectors');
-const { hasTaskId, TASK_ID_PATTERN, extractPrefix } = require('./parsing');
-const { pushWithRetry, RETRY_ATTEMPTS } = require('./clickhouse');
+const { hasTaskId, TASK_ID_PATTERN, extractPrefix, extractTaskId, getFirstLine } = require('./parsing');
+const { pushWithRetry, pushCommitsToClickHouse, RETRY_ATTEMPTS } = require('./clickhouse');
 
 const MAX_LEAD_TIME_DAYS = 30;
 const MAX_CYCLE_TIME_DAYS = 180;
@@ -116,6 +116,39 @@ async function recordAndPushMetrics(config) {
   if (metrics.length > 0) {
     await pushWithRetry(metrics, config, RETRY_ATTEMPTS);
   }
+
+  // 7. Push commit history (non-fatal)
+  try {
+    await pushCommitsToClickHouse(buildCommitRows(commits, projectName, repository), config);
+  } catch (error) {
+    core.warning(`Failed to push commit history: ${error.message}`);
+  }
+}
+
+/**
+ * Build commit history rows for ClickHouse
+ * @param {Array} commits
+ * @param {string} projectName
+ * @param {string} repository
+ * @returns {Object[]}
+ */
+function buildCommitRows(commits, projectName, repository) {
+  return commits
+    .map(commit => {
+      const message = commit.message || '';
+      const author = commit.author || {};
+      return {
+        timestamp: commit.timestamp || new Date().toISOString(),
+        type: extractPrefix(message),
+        author: author.username || author.name || '',
+        message: getFirstLine(message),
+        repository,
+        commit_sha: commit.sha || commit.id || '',
+        project: projectName,
+        task_id: extractTaskId(getFirstLine(message))
+      };
+    })
+    .filter(row => row.commit_sha);
 }
 
 /**
@@ -387,6 +420,7 @@ module.exports = {
   calculateMTTR,
   detectFailures,
   createMetricRow,
+  buildCommitRows,
   MAX_LEAD_TIME_DAYS,
   MAX_CYCLE_TIME_DAYS
 };

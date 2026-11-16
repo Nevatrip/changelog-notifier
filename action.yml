@@ -46,6 +46,10 @@ inputs:
     description: "ClickHouse table name for DORA metrics"
     required: false
     default: "dora_metrics"
+  db_commits_table:
+    description: "ClickHouse table name for commit history"
+    required: false
+    default: "commit_history"
   environment:
     description: "Deployment environment (used as metric label)"
     required: false
